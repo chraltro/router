@@ -39,6 +39,12 @@ class RouteResult:
 
 
 @dataclass
+class TimeWindow:
+    earliest: float  # earliest arrival time (seconds from start)
+    latest: float    # latest arrival time (seconds from start)
+
+
+@dataclass
 class InsertionResult:
     best_position: int         # index in current route to insert after
     added_cost: float          # marginal cost of insertion
@@ -349,19 +355,16 @@ class RouteOptimizer:
         return best_order, best_cost
 
     def _nearest_neighbor(self, start: int) -> list[int]:
-        visited = {start}
+        visited = np.zeros(self.n, dtype=bool)
+        visited[start] = True
         order = [start]
         current = start
 
-        while len(visited) < self.n:
-            row = self.matrix[current]
-            best_next = -1
-            best_dist = float("inf")
-            for j in range(self.n):
-                if j not in visited and row[j] < best_dist:
-                    best_dist = row[j]
-                    best_next = j
-            visited.add(best_next)
+        for _ in range(self.n - 1):
+            row = self.matrix[current].copy()
+            row[visited] = np.inf
+            best_next = int(np.argmin(row))
+            visited[best_next] = True
             order.append(best_next)
             current = best_next
 
@@ -474,8 +477,158 @@ class RouteOptimizer:
 
         return order
 
+    def optimize_with_time_windows(
+        self,
+        time_windows: dict[int, TimeWindow],
+        service_times: Optional[dict[int, float]] = None,
+        metric: Metric = Metric.DURATION,
+        fixed_start: Optional[int] = None,
+        fixed_end: Optional[int] = None,
+    ) -> RouteResult:
+        """
+        Optimize route respecting time windows.
+
+        Uses the base optimizer then validates and repairs with a greedy
+        insertion approach if windows are violated.
+
+        Args:
+            time_windows: {node_index: TimeWindow} for constrained stops
+            service_times: {node_index: seconds} spent at each stop
+            metric: optimization metric (should be DURATION for time windows)
+            fixed_start: fixed first stop
+            fixed_end: fixed last stop
+        """
+        t0 = time.perf_counter()
+        svc = service_times or {}
+
+        base = self.optimize(metric=metric, fixed_start=fixed_start, fixed_end=fixed_end)
+
+        if self._check_time_feasibility(base.order, time_windows, svc):
+            elapsed = (time.perf_counter() - t0) * 1000
+            return RouteResult(
+                order=base.order,
+                total_cost=base.total_cost,
+                metric=metric,
+                computation_ms=elapsed,
+                algorithm=base.algorithm + "+tw_ok",
+                is_exact=base.is_exact,
+            )
+
+        order = self._repair_time_windows(
+            base.order, time_windows, svc, fixed_start, fixed_end
+        )
+        cost = self._route_cost(order)
+        elapsed = (time.perf_counter() - t0) * 1000
+
+        return RouteResult(
+            order=order,
+            total_cost=cost,
+            metric=metric,
+            computation_ms=elapsed,
+            algorithm="tw_greedy_insertion",
+            is_exact=False,
+        )
+
+    def _check_time_feasibility(
+        self,
+        order: list[int],
+        time_windows: dict[int, TimeWindow],
+        service_times: dict[int, float],
+    ) -> bool:
+        current_time = 0.0
+        for i, node in enumerate(order):
+            if node in time_windows:
+                tw = time_windows[node]
+                if current_time > tw.latest:
+                    return False
+                current_time = max(current_time, tw.earliest)
+            current_time += service_times.get(node, 0.0)
+            if i < len(order) - 1:
+                current_time += self.matrix[node][order[i + 1]]
+        return True
+
+    def compute_arrival_times(
+        self,
+        order: list[int],
+        service_times: Optional[dict[int, float]] = None,
+        time_windows: Optional[dict[int, TimeWindow]] = None,
+    ) -> list[float]:
+        """Return arrival time at each stop in the order."""
+        svc = service_times or {}
+        tw = time_windows or {}
+        arrivals = []
+        current_time = 0.0
+        for i, node in enumerate(order):
+            arrivals.append(current_time)
+            if node in tw:
+                current_time = max(current_time, tw[node].earliest)
+            current_time += svc.get(node, 0.0)
+            if i < len(order) - 1:
+                current_time += self.matrix[node][order[i + 1]]
+        return arrivals
+
+    def _repair_time_windows(
+        self,
+        order: list[int],
+        time_windows: dict[int, TimeWindow],
+        service_times: dict[int, float],
+        fixed_start: Optional[int],
+        fixed_end: Optional[int],
+    ) -> list[int]:
+        """Greedy insertion repair: build route by inserting nodes in TW order."""
+        constrained = sorted(
+            [(idx, tw) for idx, tw in time_windows.items() if idx in order],
+            key=lambda x: x[1].earliest,
+        )
+        unconstrained = [n for n in order if n not in time_windows]
+
+        built: list[int] = []
+        if fixed_start is not None:
+            if fixed_start in [c[0] for c in constrained]:
+                constrained = [(i, t) for i, t in constrained if i != fixed_start]
+            elif fixed_start in unconstrained:
+                unconstrained.remove(fixed_start)
+            built.append(fixed_start)
+
+        for idx, _ in constrained:
+            best_pos = len(built)
+            best_cost = float("inf")
+            for pos in range(len(built) + 1):
+                if fixed_start is not None and pos == 0:
+                    continue
+                candidate = built[:pos] + [idx] + built[pos:]
+                if self._check_time_feasibility(candidate, time_windows, service_times):
+                    cost = self._route_cost(candidate)
+                    if cost < best_cost:
+                        best_cost = cost
+                        best_pos = pos
+            built.insert(best_pos, idx)
+
+        for idx in unconstrained:
+            if idx == fixed_start:
+                continue
+            best_pos = len(built)
+            best_cost = float("inf")
+            for pos in range(len(built) + 1):
+                if fixed_start is not None and pos == 0:
+                    continue
+                candidate = built[:pos] + [idx] + built[pos:]
+                if self._check_time_feasibility(candidate, time_windows, service_times):
+                    cost = self._route_cost(candidate)
+                    if cost < best_cost:
+                        best_cost = cost
+                        best_pos = pos
+            built.insert(best_pos, idx)
+
+        if fixed_end is not None and built[-1] != fixed_end:
+            if fixed_end in built:
+                built.remove(fixed_end)
+            built.append(fixed_end)
+
+        return built
+
     def _route_cost(self, order: list[int]) -> float:
-        total = 0.0
-        for i in range(len(order) - 1):
-            total += self.matrix[order[i]][order[i + 1]]
-        return total
+        if len(order) <= 1:
+            return 0.0
+        arr = np.asarray(order)
+        return float(np.sum(self.matrix[arr[:-1], arr[1:]]))

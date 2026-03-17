@@ -93,7 +93,10 @@ class HaversineProvider(MatrixProvider):
     """
     Fast great-circle distance matrix. No network calls.
     Duration estimated assuming average speed.
+    Vectorized with numpy for O(n^2) batch computation.
     """
+
+    R = 6_371_000  # Earth radius in meters
 
     def __init__(self, avg_speed_kmh: float = 40.0):
         self.avg_speed_ms = avg_speed_kmh / 3.6
@@ -107,39 +110,46 @@ class HaversineProvider(MatrixProvider):
         a = sin(dlat / 2) ** 2 + cos(lat1) * cos(lat2) * sin(dlon / 2) ** 2
         return R * 2 * atan2(sqrt(a), sqrt(1 - a))
 
+    @staticmethod
+    def _haversine_vectorized(
+        lats1: np.ndarray, lons1: np.ndarray,
+        lats2: np.ndarray, lons2: np.ndarray,
+    ) -> np.ndarray:
+        R = 6_371_000
+        lats1, lons1 = np.radians(lats1), np.radians(lons1)
+        lats2, lons2 = np.radians(lats2), np.radians(lons2)
+        dlat = lats2 - lats1
+        dlon = lons2 - lons1
+        a = np.sin(dlat / 2) ** 2 + np.cos(lats1) * np.cos(lats2) * np.sin(dlon / 2) ** 2
+        return R * 2 * np.arctan2(np.sqrt(a), np.sqrt(1 - a))
+
     def compute_matrix(
         self, locations: list[Location]
     ) -> tuple[np.ndarray, np.ndarray]:
         n = len(locations)
-        dist = np.zeros((n, n))
-        dur = np.zeros((n, n))
+        lats = np.array([loc.lat for loc in locations])
+        lons = np.array([loc.lon for loc in locations])
 
-        for i in range(n):
-            for j in range(i + 1, n):
-                d = self._haversine(
-                    locations[i].lat, locations[i].lon,
-                    locations[j].lat, locations[j].lon,
-                )
-                dist[i][j] = dist[j][i] = d
-                t = d / self.avg_speed_ms
-                dur[i][j] = dur[j][i] = t
+        lats_i, lats_j = np.meshgrid(lats, lats, indexing="ij")
+        lons_i, lons_j = np.meshgrid(lons, lons, indexing="ij")
+
+        dist = self._haversine_vectorized(lats_i, lons_i, lats_j, lons_j)
+        np.fill_diagonal(dist, 0.0)
+        dur = dist / self.avg_speed_ms
+        np.fill_diagonal(dur, 0.0)
 
         return dist, dur
 
     def compute_row_col(
         self, existing: list[Location], new_location: Location
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        n = len(existing)
-        dist_row = np.zeros(n)
-        dur_row = np.zeros(n)
+        lats = np.array([loc.lat for loc in existing])
+        lons = np.array([loc.lon for loc in existing])
+        new_lats = np.full_like(lats, new_location.lat)
+        new_lons = np.full_like(lons, new_location.lon)
 
-        for i in range(n):
-            d = self._haversine(
-                new_location.lat, new_location.lon,
-                existing[i].lat, existing[i].lon,
-            )
-            dist_row[i] = d
-            dur_row[i] = d / self.avg_speed_ms
+        dist_row = self._haversine_vectorized(new_lats, new_lons, lats, lons)
+        dur_row = dist_row / self.avg_speed_ms
 
         return dist_row, dist_row.copy(), dur_row, dur_row.copy()
 
