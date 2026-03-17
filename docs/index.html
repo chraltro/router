@@ -4,7 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Route Optimizer</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+      crossorigin="" />
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f1117; color: #e1e4e8; min-height: 100vh; }
@@ -55,7 +57,7 @@ select:focus, input:focus { outline: none; border-color: #58a6ff; }
 <body>
 <header>
   <h1>Route Optimizer</h1>
-  <span>TSP solver &middot; real roads via OSRM &middot; real addresses via Nominatim</span>
+  <span>TSP solver &middot; real roads via OSRM &middot; real places via Overpass</span>
 </header>
 <div class="container">
   <div class="sidebar">
@@ -86,7 +88,7 @@ select:focus, input:focus { outline: none; border-color: #58a6ff; }
       <div class="btn-group">
         <button class="btn btn-primary" id="btn-test" onclick="runTest()">
           <span class="spinner" id="spinner"></span>
-          Test with 15 Random Addresses
+          <span id="btn-label">Test with 15 Random Addresses</span>
         </button>
         <button class="btn btn-secondary" id="btn-clear" onclick="clearMap()" disabled>Clear</button>
       </div>
@@ -127,229 +129,228 @@ select:focus, input:focus { outline: none; border-color: #58a6ff; }
   <div id="map"></div>
 </div>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+        crossorigin=""></script>
 <script>
-// ─── City definitions with bounding boxes for random point generation ───
-const CITIES = {
-  oslo:      { lat: 59.9139, lon: 10.7522, zoom: 13, name: "Oslo",      bbox: [59.89, 10.68, 59.95, 10.82] },
-  london:    { lat: 51.5074, lon: -0.1278, zoom: 12, name: "London",    bbox: [51.47, -0.20, 51.55, -0.05] },
-  nyc:       { lat: 40.7580, lon: -73.9855, zoom: 13, name: "New York", bbox: [40.72, -74.02, 40.80, -73.95] },
-  tokyo:     { lat: 35.6762, lon: 139.6503, zoom: 12, name: "Tokyo",    bbox: [35.63, 139.60, 35.72, 139.80] },
-  paris:     { lat: 48.8566, lon: 2.3522,  zoom: 13, name: "Paris",     bbox: [48.83, 2.28, 48.88, 2.42] },
-  sydney:    { lat: -33.8688, lon: 151.2093, zoom: 13, name: "Sydney",  bbox: [-33.90, 151.17, -33.84, 151.24] },
-  berlin:    { lat: 52.5200, lon: 13.4050, zoom: 12, name: "Berlin",    bbox: [52.48, 13.32, 52.56, 13.48] },
-  singapore: { lat: 1.3521, lon: 103.8198, zoom: 13, name: "Singapore", bbox: [1.27, 103.78, 1.38, 103.86] },
+"use strict";
+
+// ─── City definitions ───
+// bbox = [south, west, north, east] for Overpass
+var CITIES = {
+  oslo:      { lat: 59.9139, lon: 10.7522, zoom: 13, name: "Oslo",      bbox: "59.89,10.68,59.95,10.82" },
+  london:    { lat: 51.5074, lon: -0.1278, zoom: 12, name: "London",    bbox: "51.47,-0.20,51.55,-0.05" },
+  nyc:       { lat: 40.7580, lon: -73.9855,zoom: 13, name: "New York",  bbox: "40.72,-74.02,40.80,-73.95" },
+  tokyo:     { lat: 35.6762, lon: 139.6503,zoom: 12, name: "Tokyo",     bbox: "35.63,139.60,35.72,139.80" },
+  paris:     { lat: 48.8566, lon: 2.3522,  zoom: 13, name: "Paris",     bbox: "48.83,2.28,48.88,2.42" },
+  sydney:    { lat: -33.8688,lon: 151.2093,zoom: 13, name: "Sydney",    bbox: "-33.90,151.17,-33.84,151.24" },
+  berlin:    { lat: 52.5200, lon: 13.4050, zoom: 12, name: "Berlin",    bbox: "52.48,13.32,52.56,13.48" },
+  singapore: { lat: 1.3521,  lon: 103.8198,zoom: 13, name: "Singapore", bbox: "1.27,103.78,1.38,103.86" },
 };
 
 // ─── Map init ───
-const map = L.map("map", { zoomControl: true }).setView([59.9139, 10.7522], 13);
+var map = L.map("map", { zoomControl: true }).setView([59.9139, 10.7522], 13);
 L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &copy; <a href="https://carto.com/">CARTO</a>',
   maxZoom: 19,
 }).addTo(map);
 
-let routeLayers = [];
+var routeLayers = [];
 
 function setStatus(msg, isError) {
-  const el = document.getElementById("status");
+  var el = document.getElementById("status");
   el.textContent = msg;
   el.className = isError ? "status error" : "status";
 }
 
-// ─── Nominatim reverse geocoding ───
-async function reverseGeocode(lat, lon) {
-  const url = `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lon}&format=json&zoom=18&addressdetails=1`;
-  const resp = await fetch(url, { headers: { "User-Agent": "RouteOptimizerDemo/1.0" } });
-  if (!resp.ok) throw new Error(`Nominatim error: ${resp.status}`);
-  const data = await resp.json();
-  if (data.error) return null;
-  const a = data.address || {};
-  // Build a readable short address
-  const road = a.road || a.pedestrian || a.footway || a.cycleway || a.path || "";
-  const number = a.house_number || "";
-  const neighbourhood = a.neighbourhood || a.suburb || a.quarter || a.city_district || "";
-  let name = "";
-  if (road && number) name = `${road} ${number}`;
-  else if (road) name = road;
-  else if (a.building || a.amenity) name = a.building || a.amenity;
-  else name = data.display_name.split(",").slice(0, 2).join(",");
-  if (neighbourhood && !name.includes(neighbourhood)) name += `, ${neighbourhood}`;
-  return {
-    lat: parseFloat(data.lat),
-    lon: parseFloat(data.lon),
-    name: name,
-    display: data.display_name,
-  };
-}
+// ─── Overpass API: fetch real named places in a single request ───
+async function fetchRealPlaces(cityKey, count) {
+  var city = CITIES[cityKey];
+  setStatus("Fetching real places in " + city.name + " via Overpass...");
 
-// Generate random points and reverse-geocode them to get real addresses
-async function generateRealLocations(cityKey, count) {
-  const city = CITIES[cityKey];
-  const [minLat, minLon, maxLat, maxLon] = city.bbox;
-  const locations = [];
-  let attempts = 0;
-  const maxAttempts = count * 4;
+  // Query for named amenities: restaurants, cafes, bars, shops, museums, etc.
+  var query = '[out:json][timeout:15];('
+    + 'node["amenity"~"restaurant|cafe|bar|pub|bank|pharmacy|library|theatre|cinema|museum"]('+city.bbox+');'
+    + 'node["shop"~"supermarket|bakery|books|clothes|convenience"]('+city.bbox+');'
+    + 'node["tourism"~"hotel|museum|gallery|attraction|viewpoint"]('+city.bbox+');'
+    + ');out body 200;';
 
-  setStatus(`Finding ${count} real addresses in ${city.name}...`);
+  var resp = await fetch("https://overpass-api.de/api/interpreter", {
+    method: "POST",
+    body: "data=" + encodeURIComponent(query),
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+  });
 
-  while (locations.length < count && attempts < maxAttempts) {
-    // Generate a batch of random points
-    const batchSize = Math.min(count - locations.length, 5);
-    const promises = [];
-    for (let i = 0; i < batchSize; i++) {
-      const lat = minLat + Math.random() * (maxLat - minLat);
-      const lon = minLon + Math.random() * (maxLon - minLon);
-      promises.push(reverseGeocode(lat, lon));
-      attempts++;
-    }
-
-    const results = await Promise.all(promises);
-    for (const r of results) {
-      if (r && locations.length < count) {
-        // Deduplicate by name
-        if (!locations.some((l) => l.name === r.name)) {
-          locations.push(r);
-          setStatus(`Found ${locations.length}/${count} addresses in ${city.name}...`);
-        }
-      }
-    }
-
-    // Small delay to respect Nominatim rate limits
-    if (locations.length < count) {
-      await new Promise((r) => setTimeout(r, 300));
-    }
+  if (!resp.ok) {
+    throw new Error("Overpass API returned " + resp.status + ". Try again in a moment.");
   }
 
-  if (locations.length < 3) {
-    throw new Error(`Only found ${locations.length} addresses. Nominatim may be rate-limiting. Try again in a moment.`);
+  var data = await resp.json();
+  var elements = data.elements || [];
+
+  // Filter to nodes that have a name
+  var named = elements.filter(function(e) {
+    return e.tags && e.tags.name && e.lat && e.lon;
+  });
+
+  if (named.length < count) {
+    throw new Error("Only found " + named.length + " named places in " + city.name + " (need " + count + "). Try a different city.");
   }
 
-  return locations;
+  // Shuffle and pick `count` random ones
+  for (var i = named.length - 1; i > 0; i--) {
+    var j = Math.floor(Math.random() * (i + 1));
+    var tmp = named[i]; named[i] = named[j]; named[j] = tmp;
+  }
+
+  // Deduplicate by name and pick
+  var seen = {};
+  var picked = [];
+  for (var k = 0; k < named.length && picked.length < count; k++) {
+    var el = named[k];
+    var name = el.tags.name;
+    if (seen[name]) continue;
+    seen[name] = true;
+
+    // Build a descriptive label
+    var type = el.tags.amenity || el.tags.shop || el.tags.tourism || "";
+    var label = name;
+    if (type) {
+      label += " (" + type.replace(/_/g, " ") + ")";
+    }
+
+    picked.push({ lat: el.lat, lon: el.lon, name: label });
+  }
+
+  if (picked.length < 3) {
+    throw new Error("Could not find enough unique places. Try a different city.");
+  }
+
+  setStatus("Found " + picked.length + " places. Computing road matrix...");
+  return picked;
 }
 
 // ─── OSRM table API for real road distance/duration matrix ───
 async function fetchOSRMTable(locations) {
-  const coords = locations.map((l) => `${l.lon},${l.lat}`).join(";");
-  const url = `https://router.project-osrm.org/table/v1/driving/${coords}?annotations=duration,distance`;
-  setStatus("Computing road distance matrix via OSRM...");
-  const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`OSRM table error: ${resp.status}`);
-  const data = await resp.json();
-  if (data.code !== "Ok") throw new Error(`OSRM error: ${data.code} - ${data.message || ""}`);
+  var coords = locations.map(function(l) { return l.lon + "," + l.lat; }).join(";");
+  var url = "https://router.project-osrm.org/table/v1/driving/" + coords + "?annotations=duration,distance";
+  var resp = await fetch(url);
+  if (!resp.ok) throw new Error("OSRM table error: " + resp.status);
+  var data = await resp.json();
+  if (data.code !== "Ok") throw new Error("OSRM error: " + data.code + " " + (data.message || ""));
 
   // Snap locations to OSRM's nearest road positions
   if (data.sources) {
-    for (let i = 0; i < locations.length; i++) {
-      const snapped = data.sources[i].location;
+    for (var i = 0; i < locations.length; i++) {
+      var snapped = data.sources[i].location;
       locations[i].snappedLon = snapped[0];
       locations[i].snappedLat = snapped[1];
     }
   }
 
-  return {
-    dist: data.distances,  // meters
-    dur: data.durations,   // seconds
-  };
+  return { dist: data.distances, dur: data.durations };
 }
 
-// ─── OSRM route API for actual road geometry between waypoints ───
+// ─── OSRM route API for actual road geometry ───
 async function fetchOSRMRoute(locations, order) {
-  const waypoints = order.map((i) => {
-    const l = locations[i];
-    const lon = l.snappedLon || l.lon;
-    const lat = l.snappedLat || l.lat;
-    return `${lon},${lat}`;
+  var waypoints = order.map(function(i) {
+    var l = locations[i];
+    return (l.snappedLon || l.lon) + "," + (l.snappedLat || l.lat);
   }).join(";");
-  const url = `https://router.project-osrm.org/route/v1/driving/${waypoints}?overview=full&geometries=geojson&steps=false`;
+  var url = "https://router.project-osrm.org/route/v1/driving/" + waypoints + "?overview=full&geometries=geojson&steps=false";
   setStatus("Fetching road geometry...");
-  const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`OSRM route error: ${resp.status}`);
-  const data = await resp.json();
-  if (data.code !== "Ok") throw new Error(`OSRM route error: ${data.code}`);
-  // Returns array of [lon, lat] -> convert to [lat, lon] for Leaflet
-  const geojsonCoords = data.routes[0].geometry.coordinates;
-  const latLngs = geojsonCoords.map(([lon, lat]) => [lat, lon]);
+  var resp = await fetch(url);
+  if (!resp.ok) throw new Error("OSRM route error: " + resp.status);
+  var data = await resp.json();
+  if (data.code !== "Ok") throw new Error("OSRM route error: " + data.code);
 
-  // Per-leg distances and durations from OSRM
-  const legs = data.routes[0].legs.map((leg) => ({
-    dist: leg.distance,
-    dur: leg.duration,
-  }));
+  var geojsonCoords = data.routes[0].geometry.coordinates;
+  var latLngs = geojsonCoords.map(function(c) { return [c[1], c[0]]; });
 
-  return { latLngs, legs };
+  var legs = data.routes[0].legs.map(function(leg) {
+    return { dist: leg.distance, dur: leg.duration };
+  });
+
+  return { latLngs: latLngs, legs: legs };
 }
 
-// ─── TSP Algorithms (same as before) ───
+// ─── TSP Algorithms ───
 
 function heldKarpPath(M, n, fixedStart) {
-  const INF = Infinity;
-  const size = 1 << n;
-  const dp = Array.from({ length: size }, () => new Float64Array(n).fill(INF));
-  const parent = Array.from({ length: size }, () => new Int32Array(n).fill(-1));
+  var INF = Infinity;
+  var size = 1 << n;
+  var dp = []; var parent = [];
+  for (var x = 0; x < size; x++) {
+    dp[x] = new Float64Array(n); dp[x].fill(INF);
+    parent[x] = new Int32Array(n); parent[x].fill(-1);
+  }
   dp[1 << fixedStart][fixedStart] = 0;
-  for (let S = 0; S < size; S++) {
-    for (let u = 0; u < n; u++) {
+  for (var S = 0; S < size; S++) {
+    for (var u = 0; u < n; u++) {
       if (dp[S][u] === INF || !(S & (1 << u))) continue;
-      for (let v = 0; v < n; v++) {
+      for (var v = 0; v < n; v++) {
         if (S & (1 << v)) continue;
-        const newS = S | (1 << v);
-        const nc = dp[S][u] + M[u][v];
+        var newS = S | (1 << v);
+        var nc = dp[S][u] + M[u][v];
         if (nc < dp[newS][v]) { dp[newS][v] = nc; parent[newS][v] = u; }
       }
     }
   }
-  const fullMask = size - 1;
-  let bestEnd = 0, bestCost = INF;
-  for (let u = 0; u < n; u++) {
-    if (dp[fullMask][u] < bestCost) { bestCost = dp[fullMask][u]; bestEnd = u; }
+  var fullMask = size - 1;
+  var bestEnd = 0, bestCost = INF;
+  for (var u2 = 0; u2 < n; u2++) {
+    if (dp[fullMask][u2] < bestCost) { bestCost = dp[fullMask][u2]; bestEnd = u2; }
   }
-  const path = [];
-  let S = fullMask, node = bestEnd;
-  while (node !== -1) { path.push(node); const prev = parent[S][node]; S ^= (1 << node); node = prev; }
+  var path = [];
+  var S2 = fullMask, node = bestEnd;
+  while (node !== -1) { path.push(node); var prev = parent[S2][node]; S2 ^= (1 << node); node = prev; }
   path.reverse();
-  return { path, cost: bestCost };
+  return { path: path, cost: bestCost };
 }
 
 function heldKarpRoundTrip(M, n, start) {
-  const INF = Infinity;
-  const size = 1 << n;
-  const dp = Array.from({ length: size }, () => new Float64Array(n).fill(INF));
-  const parent = Array.from({ length: size }, () => new Int32Array(n).fill(-1));
+  var INF = Infinity;
+  var size = 1 << n;
+  var dp = []; var parent = [];
+  for (var x = 0; x < size; x++) {
+    dp[x] = new Float64Array(n); dp[x].fill(INF);
+    parent[x] = new Int32Array(n); parent[x].fill(-1);
+  }
   dp[1 << start][start] = 0;
-  for (let S = 0; S < size; S++) {
-    for (let u = 0; u < n; u++) {
+  for (var S = 0; S < size; S++) {
+    for (var u = 0; u < n; u++) {
       if (dp[S][u] === INF || !(S & (1 << u))) continue;
-      for (let v = 0; v < n; v++) {
+      for (var v = 0; v < n; v++) {
         if (S & (1 << v)) continue;
-        const newS = S | (1 << v);
-        const nc = dp[S][u] + M[u][v];
+        var newS = S | (1 << v);
+        var nc = dp[S][u] + M[u][v];
         if (nc < dp[newS][v]) { dp[newS][v] = nc; parent[newS][v] = u; }
       }
     }
   }
-  const fullMask = size - 1;
-  let bestCost = INF, bestLast = -1;
-  for (let u = 0; u < n; u++) {
-    if (u === start) continue;
-    const c = dp[fullMask][u] + M[u][start];
-    if (c < bestCost) { bestCost = c; bestLast = u; }
+  var fullMask = size - 1;
+  var bestCost = INF, bestLast = -1;
+  for (var u2 = 0; u2 < n; u2++) {
+    if (u2 === start) continue;
+    var c = dp[fullMask][u2] + M[u2][start];
+    if (c < bestCost) { bestCost = c; bestLast = u2; }
   }
-  const path = [];
-  let S = fullMask, node = bestLast;
-  while (node !== -1) { path.push(node); const prev = parent[S][node]; S ^= (1 << node); node = prev; }
+  var path = [];
+  var S2 = fullMask, node = bestLast;
+  while (node !== -1) { path.push(node); var prev = parent[S2][node]; S2 ^= (1 << node); node = prev; }
   path.reverse();
   path.push(start);
-  return { path, cost: bestCost };
+  return { path: path, cost: bestCost };
 }
 
 function nearestNeighbor(M, n, start) {
-  const visited = new Uint8Array(n);
+  var visited = new Uint8Array(n);
   visited[start] = 1;
-  const order = [start];
-  let current = start;
-  for (let step = 1; step < n; step++) {
-    let bestNext = -1, bestDist = Infinity;
-    for (let j = 0; j < n; j++) {
+  var order = [start];
+  var current = start;
+  for (var step = 1; step < n; step++) {
+    var bestNext = -1, bestDist = Infinity;
+    for (var j = 0; j < n; j++) {
       if (!visited[j] && M[current][j] < bestDist) { bestDist = M[current][j]; bestNext = j; }
     }
     visited[bestNext] = 1;
@@ -360,24 +361,27 @@ function nearestNeighbor(M, n, start) {
 }
 
 function localSearch2opt(order, M, fixedStart, fixedEnd) {
-  const n = order.length;
-  const lo = fixedStart !== null ? 1 : 0;
-  const hi = fixedEnd !== null ? n - 1 : n;
-  let improved = true;
+  var n = order.length;
+  var lo = fixedStart !== null ? 1 : 0;
+  var hi = fixedEnd !== null ? n - 1 : n;
+  var improved = true;
   while (improved) {
     improved = false;
-    for (let i = lo; i < hi - 1; i++) {
-      for (let j = i + 1; j < hi; j++) {
-        const a = i > 0 ? order[i - 1] : -1;
-        const b = order[i];
-        const c = order[j];
-        const d = j + 1 < n ? order[j + 1] : -1;
-        let oldC = 0, newC = 0;
+    for (var i = lo; i < hi - 1; i++) {
+      for (var j = i + 1; j < hi; j++) {
+        var a = i > 0 ? order[i - 1] : -1;
+        var b = order[i];
+        var c = order[j];
+        var d = j + 1 < n ? order[j + 1] : -1;
+        var oldC = 0, newC = 0;
         if (a >= 0) { oldC += M[a][b]; newC += M[a][c]; }
         if (d >= 0) { oldC += M[c][d]; newC += M[b][d]; }
         if (newC < oldC - 1e-10) {
-          let left = i, right = j;
-          while (left < right) { [order[left], order[right]] = [order[right], order[left]]; left++; right--; }
+          var left = i, right = j;
+          while (left < right) {
+            var tmp = order[left]; order[left] = order[right]; order[right] = tmp;
+            left++; right--;
+          }
           improved = true;
         }
       }
@@ -387,35 +391,37 @@ function localSearch2opt(order, M, fixedStart, fixedEnd) {
 }
 
 function localSearchOrOpt(order, M, fixedStart, fixedEnd) {
-  let n = order.length;
-  const lo = fixedStart !== null ? 1 : 0;
-  const hi = fixedEnd !== null ? n - 1 : n;
-  let improved = true;
+  var n = order.length;
+  var lo = fixedStart !== null ? 1 : 0;
+  var hi = fixedEnd !== null ? n - 1 : n;
+  var improved = true;
   while (improved) {
     improved = false;
-    for (const segLen of [1, 2, 3]) {
-      for (let i = lo; i < hi - segLen + 1; i++) {
-        const seg = order.slice(i, i + segLen);
-        const prev = i > 0 ? order[i - 1] : null;
-        const next = i + segLen < n ? order[i + segLen] : null;
-        let removeCost = 0;
+    var segLens = [1, 2, 3];
+    for (var si = 0; si < segLens.length; si++) {
+      var segLen = segLens[si];
+      for (var i = lo; i < hi - segLen + 1; i++) {
+        var seg = order.slice(i, i + segLen);
+        var prev = i > 0 ? order[i - 1] : null;
+        var next = i + segLen < n ? order[i + segLen] : null;
+        var removeCost = 0;
         if (prev !== null && next !== null) removeCost = M[prev][next];
-        let oldCost = 0;
+        var oldCost = 0;
         if (prev !== null) oldCost += M[prev][seg[0]];
         if (next !== null) oldCost += M[seg[segLen - 1]][next];
-        const removalSaving = oldCost - removeCost;
-        const remaining = [...order.slice(0, i), ...order.slice(i + segLen)];
-        for (let j = lo; j < remaining.length; j++) {
+        var removalSaving = oldCost - removeCost;
+        var remaining = order.slice(0, i).concat(order.slice(i + segLen));
+        for (var j = lo; j < remaining.length; j++) {
           if (j === i) continue;
-          const before = j > 0 ? remaining[j - 1] : null;
-          const after = j < remaining.length ? remaining[j] : null;
-          let oldEdge = 0;
+          var before = j > 0 ? remaining[j - 1] : null;
+          var after = j < remaining.length ? remaining[j] : null;
+          var oldEdge = 0;
           if (before !== null && after !== null) oldEdge = M[before][after];
-          let insertCost = 0;
+          var insertCost = 0;
           if (before !== null) insertCost += M[before][seg[0]];
           if (after !== null) insertCost += M[seg[segLen - 1]][after];
           if (insertCost - oldEdge - removalSaving < -1e-10) {
-            order = [...remaining.slice(0, j), ...seg, ...remaining.slice(j)];
+            order = remaining.slice(0, j).concat(seg).concat(remaining.slice(j));
             n = order.length;
             improved = true;
             break;
@@ -430,40 +436,42 @@ function localSearchOrOpt(order, M, fixedStart, fixedEnd) {
 }
 
 function routeCost(order, M) {
-  let c = 0;
-  for (let i = 0; i < order.length - 1; i++) c += M[order[i]][order[i + 1]];
+  var c = 0;
+  for (var i = 0; i < order.length - 1; i++) c += M[order[i]][order[i + 1]];
   return c;
 }
 
 function optimize(M, n, fixedStart, fixedEnd, roundTrip) {
-  const EXACT_THRESHOLD = 15;
   if (n <= 1) return { order: [0], cost: 0, algorithm: "trivial", isExact: true };
-  const start = fixedStart !== null ? fixedStart : 0;
+  var EXACT_THRESHOLD = 15;
+  var start = fixedStart !== null ? fixedStart : 0;
   if (roundTrip && n <= EXACT_THRESHOLD) {
-    const r = heldKarpRoundTrip(M, n, start);
+    var r = heldKarpRoundTrip(M, n, start);
     return { order: r.path, cost: r.cost, algorithm: "held_karp_dp", isExact: true };
   }
   if (n <= EXACT_THRESHOLD) {
-    const r = heldKarpPath(M, n, start);
-    return { order: r.path, cost: r.cost, algorithm: "held_karp_dp", isExact: true };
+    var r2 = heldKarpPath(M, n, start);
+    return { order: r2.path, cost: r2.cost, algorithm: "held_karp_dp", isExact: true };
   }
-  const starts = fixedStart !== null ? [fixedStart] : Array.from({ length: Math.min(n, 10) }, (_, i) => i);
-  let bestCost = Infinity, bestOrder = [];
-  for (const s of starts) {
-    let order = nearestNeighbor(M, n, s);
+  var starts = fixedStart !== null ? [fixedStart] : [];
+  if (!starts.length) for (var s = 0; s < Math.min(n, 10); s++) starts.push(s);
+  var bestCost = Infinity, bestOrder = [];
+  for (var si = 0; si < starts.length; si++) {
+    var s2 = starts[si];
+    var order = nearestNeighbor(M, n, s2);
     if (fixedEnd !== null && order[order.length - 1] !== fixedEnd) {
-      order = order.filter((x) => x !== fixedEnd);
+      order = order.filter(function(x) { return x !== fixedEnd; });
       order.push(fixedEnd);
       if (fixedStart !== null && order[0] !== fixedStart) {
-        order = order.filter((x) => x !== fixedStart);
+        order = order.filter(function(x) { return x !== fixedStart; });
         order.unshift(fixedStart);
       }
     }
-    if (roundTrip && order[order.length - 1] !== s) order.push(s);
-    const fEnd = fixedEnd !== null ? fixedEnd : (roundTrip ? s : null);
+    if (roundTrip && order[order.length - 1] !== s2) order.push(s2);
+    var fEnd = fixedEnd !== null ? fixedEnd : (roundTrip ? s2 : null);
     order = localSearch2opt(order, M, fixedStart !== null ? fixedStart : null, fEnd);
     order = localSearchOrOpt(order, M, fixedStart !== null ? fixedStart : null, fEnd);
-    const cost = routeCost(order, M);
+    var cost = routeCost(order, M);
     if (cost < bestCost) { bestCost = cost; bestOrder = order; }
   }
   return { order: bestOrder, cost: bestCost, algorithm: "nn_2opt_oropt", isExact: false };
@@ -471,7 +479,7 @@ function optimize(M, n, fixedStart, fixedEnd, roundTrip) {
 
 // ─── Map rendering ───
 function clearMap() {
-  routeLayers.forEach((l) => map.removeLayer(l));
+  for (var i = 0; i < routeLayers.length; i++) map.removeLayer(routeLayers[i]);
   routeLayers = [];
   document.getElementById("results-card").style.display = "none";
   document.getElementById("stops-card").style.display = "none";
@@ -483,79 +491,76 @@ function renderRoute(locations, order, roadLatLngs, legs) {
   clearMap();
 
   // Draw the actual road geometry
-  const polyline = L.polyline(roadLatLngs, {
-    color: "#58a6ff", weight: 4, opacity: 0.85,
-  }).addTo(map);
+  var polyline = L.polyline(roadLatLngs, { color: "#58a6ff", weight: 4, opacity: 0.85 }).addTo(map);
   routeLayers.push(polyline);
 
   // Markers for each stop
-  order.forEach((locIdx, pos) => {
-    const loc = locations[locIdx];
-    const isFirst = pos === 0;
-    const isLast = pos === order.length - 1;
-    const color = isFirst ? "#3fb950" : isLast ? "#f85149" : "#58a6ff";
-    const label = pos + 1;
-    const marker = L.marker([loc.lat, loc.lon], {
+  for (var pos = 0; pos < order.length; pos++) {
+    var locIdx = order[pos];
+    var loc = locations[locIdx];
+    var isFirst = pos === 0;
+    var isLast = pos === order.length - 1;
+    var color = isFirst ? "#3fb950" : isLast ? "#f85149" : "#58a6ff";
+    var label = pos + 1;
+    var marker = L.marker([loc.lat, loc.lon], {
       icon: L.divIcon({
         className: "",
-        html: `<div style="background:${color};color:#fff;width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;border:2px solid #0d1117;margin:-13px 0 0 -13px;box-shadow:0 2px 8px rgba(0,0,0,0.6);">${label}</div>`,
+        html: '<div style="background:'+color+';color:#fff;width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;border:2px solid #0d1117;margin:-13px 0 0 -13px;box-shadow:0 2px 8px rgba(0,0,0,0.6);">'+label+'</div>',
         iconSize: [26, 26],
       }),
     }).addTo(map);
-    const legInfo = legs[pos]
-      ? `<br><small>Next leg: ${(legs[pos].dist / 1000).toFixed(2)} km, ${(legs[pos].dur / 60).toFixed(1)} min</small>`
-      : "";
-    marker.bindPopup(
-      `<b>${label}. ${loc.name}</b>${legInfo}`
-    );
+    var legInfo = (pos < legs.length)
+      ? '<br><small>Next: '+(legs[pos].dist/1000).toFixed(2)+' km, '+(legs[pos].dur/60).toFixed(1)+' min</small>'
+      : '';
+    marker.bindPopup('<b>'+label+'. '+loc.name+'</b>'+legInfo);
     routeLayers.push(marker);
-  });
+  }
 
   map.fitBounds(polyline.getBounds().pad(0.1));
 }
 
 // ─── Update button label ───
-document.getElementById("num-stops").addEventListener("input", (e) => {
-  const n = e.target.value;
-  document.getElementById("btn-test").lastChild.textContent = ` Test with ${n} Random Addresses`;
+document.getElementById("num-stops").addEventListener("input", function(e) {
+  document.getElementById("btn-label").textContent = "Test with " + e.target.value + " Random Addresses";
 });
 
 // ─── Main test runner ───
 async function runTest() {
-  const btn = document.getElementById("btn-test");
-  const spinner = document.getElementById("spinner");
+  var btn = document.getElementById("btn-test");
+  var spinner = document.getElementById("spinner");
   btn.disabled = true;
   spinner.style.display = "inline-block";
   setStatus("");
 
   try {
-    const cityKey = document.getElementById("city-select").value;
-    const numStops = Math.max(3, Math.min(20, parseInt(document.getElementById("num-stops").value, 10)));
-    const metric = document.getElementById("metric-select").value;
-    const roundTrip = document.getElementById("round-trip").checked;
+    var cityKey = document.getElementById("city-select").value;
+    var numStops = Math.max(3, Math.min(20, parseInt(document.getElementById("num-stops").value, 10)));
+    var metric = document.getElementById("metric-select").value;
+    var roundTrip = document.getElementById("round-trip").checked;
 
-    // 1. Get real addresses via Nominatim reverse geocoding
-    const locations = await generateRealLocations(cityKey, numStops);
-    const actualCount = locations.length;
+    // 1. Fetch real named places via Overpass API (single request)
+    var locations = await fetchRealPlaces(cityKey, numStops);
 
     // 2. Get real road distance/duration matrix from OSRM
-    const { dist, dur } = await fetchOSRMTable(locations);
-    const M = metric === "distance" ? dist : dur;
+    setStatus("Computing road distance matrix...");
+    var matrices = await fetchOSRMTable(locations);
+    var M = metric === "distance" ? matrices.dist : matrices.dur;
 
     // 3. Run the TSP optimizer
-    setStatus("Optimizing route...");
-    const t0 = performance.now();
-    const result = optimize(M, actualCount, 0, roundTrip ? 0 : null, roundTrip);
-    const elapsed = performance.now() - t0;
+    setStatus("Optimizing route (" + locations.length + " stops)...");
+    await new Promise(function(r) { setTimeout(r, 10); }); // let UI update
+    var t0 = performance.now();
+    var result = optimize(M, locations.length, 0, roundTrip ? 0 : null, roundTrip);
+    var elapsed = performance.now() - t0;
 
     // 4. Get actual road geometry from OSRM /route
-    const routeData = await fetchOSRMRoute(locations, result.order);
+    var routeData = await fetchOSRMRoute(locations, result.order);
 
     // Compute totals from OSRM legs
-    let totalDist = 0, totalDur = 0;
-    for (const leg of routeData.legs) {
-      totalDist += leg.dist;
-      totalDur += leg.dur;
+    var totalDist = 0, totalDur = 0;
+    for (var li = 0; li < routeData.legs.length; li++) {
+      totalDist += routeData.legs[li].dist;
+      totalDur += routeData.legs[li].dur;
     }
 
     // 5. Render on map
@@ -570,29 +575,30 @@ async function runTest() {
     document.getElementById("exact-tag").style.display = result.isExact ? "inline-block" : "none";
     document.getElementById("results-card").style.display = "block";
 
-    // 7. Stop list with leg details
-    const list = document.getElementById("stop-list");
+    // 7. Stop list
+    var list = document.getElementById("stop-list");
     list.innerHTML = "";
-    result.order.forEach((locIdx, pos) => {
-      const loc = locations[locIdx];
-      const isFirst = pos === 0;
-      const isLast = pos === result.order.length - 1;
-      const li = document.createElement("li");
-      const numClass = isFirst ? "stop-num start" : isLast ? "stop-num end" : "stop-num";
-      li.innerHTML = `<span class="${numClass}">${pos + 1}</span><span style="line-height:1.3">${loc.name}</span>`;
-      list.appendChild(li);
+    for (var pos = 0; pos < result.order.length; pos++) {
+      var locIdx = result.order[pos];
+      var loc = locations[locIdx];
+      var isFirst = pos === 0;
+      var isLast = pos === result.order.length - 1;
+      var li2 = document.createElement("li");
+      var numClass = isFirst ? "stop-num start" : isLast ? "stop-num end" : "stop-num";
+      li2.innerHTML = '<span class="'+numClass+'">'+(pos+1)+'</span><span style="line-height:1.3">'+loc.name+'</span>';
+      list.appendChild(li2);
       if (pos < routeData.legs.length) {
-        const legLi = document.createElement("li");
+        var legLi = document.createElement("li");
         legLi.className = "leg-row";
-        legLi.innerHTML = `&darr; ${(routeData.legs[pos].dist / 1000).toFixed(2)} km, ${(routeData.legs[pos].dur / 60).toFixed(1)} min`;
+        legLi.innerHTML = '&darr; '+(routeData.legs[pos].dist/1000).toFixed(2)+' km, '+(routeData.legs[pos].dur/60).toFixed(1)+' min';
         list.appendChild(legLi);
       }
-    });
+    }
     document.getElementById("stops-card").style.display = "block";
     document.getElementById("btn-clear").disabled = false;
     setStatus("Done.");
   } catch (err) {
-    setStatus(`Error: ${err.message}`, true);
+    setStatus("Error: " + err.message, true);
     console.error(err);
   } finally {
     btn.disabled = false;
@@ -601,10 +607,10 @@ async function runTest() {
 }
 
 // ─── City selector ───
-const initCity = CITIES[document.getElementById("city-select").value];
+var initCity = CITIES[document.getElementById("city-select").value];
 map.setView([initCity.lat, initCity.lon], initCity.zoom);
-document.getElementById("city-select").addEventListener("change", (e) => {
-  const city = CITIES[e.target.value];
+document.getElementById("city-select").addEventListener("change", function(e) {
+  var city = CITIES[e.target.value];
   map.setView([city.lat, city.lon], city.zoom);
 });
 </script>
